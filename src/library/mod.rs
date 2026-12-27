@@ -16,6 +16,8 @@ pub struct Wallpaper {
     pub id: u32,
     /// The user's own video. We only ever read it.
     pub source: PathBuf,
+    /// How often a better copy was begun that never got finished.
+    pub attempts: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,18 +45,15 @@ impl Wallpaper {
     pub fn name(&self) -> String {
         self.source.file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
+}
 
-    fn delete_files(&self) {
-        // Not `self.source`: the user's video belongs to the user. The still may
-        // show another wallpaper, but it is only ever missed for a blink.
-        for file in [
-            paths::pack_file(self.id),
-            paths::unfinished_pack_file(self.id),
-            paths::thumbnail_file(self.id),
-            paths::still_file(),
-        ] {
-            let _ = std::fs::remove_file(file);
-        }
+/// Deletes everything we have made for a wallpaper. That is never the user's own
+/// video. The still may show another wallpaper, but it is only ever missed for a
+/// blink.
+pub fn delete_files(id: u32) {
+    let files = [paths::pack_file(id), paths::unfinished_pack_file(id), paths::thumbnail_file(id), paths::still_file()];
+    for file in files {
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -76,12 +75,48 @@ impl Library {
     pub fn add(&mut self, source: &Path) -> u32 {
         let known = self.wallpapers.iter().find(|wallpaper| wallpaper.source == source).map(|known| known.id);
         let id = known.unwrap_or_else(|| {
-            self.last_id += 1;
-            self.wallpapers.push(Wallpaper { id: self.last_id, source: source.into() });
-            self.last_id
+            let id = self.next_id();
+            self.wallpapers.push(Wallpaper { id, source: source.into(), attempts: 0 });
+            id
         });
         self.active = Some(id);
         id
+    }
+
+    fn next_id(&mut self) -> u32 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// A number for a better copy of a wallpaper. `None` if that has gone wrong
+    /// too often.
+    pub fn begin_better_copy(&mut self, id: u32) -> Option<u32> {
+        /// The power may go out in the middle, or the graphics card may take the
+        /// whole computer down. It must not do that every morning.
+        const MOST_ATTEMPTS: u32 = 3;
+        let wallpaper = self.wallpapers.iter_mut().find(|wallpaper| wallpaper.id == id)?;
+        if wallpaper.attempts >= MOST_ATTEMPTS {
+            return None;
+        }
+        wallpaper.attempts += 1;
+        Some(self.next_id())
+    }
+
+    /// The attempt was not its fault.
+    pub fn forget_attempt(&mut self, id: u32) {
+        if let Some(wallpaper) = self.wallpapers.iter_mut().find(|wallpaper| wallpaper.id == id) {
+            wallpaper.attempts = wallpaper.attempts.saturating_sub(1);
+        }
+    }
+
+    /// The wallpaper goes on with the files that have the number `new`.
+    pub fn take_better_copy(&mut self, id: u32, new: u32) {
+        let Some(wallpaper) = self.wallpapers.iter_mut().find(|wallpaper| wallpaper.id == id) else { return };
+        (wallpaper.id, wallpaper.attempts) = (new, 0);
+        if self.active == Some(id) {
+            self.active = Some(new);
+        }
+        delete_files(id);
     }
 
     pub fn activate(&mut self, id: u32) {
@@ -94,7 +129,8 @@ impl Library {
     /// user's normal wallpaper back, on purpose: nobody asked for another one.
     pub fn remove(&mut self, id: u32) {
         if let Some(index) = self.wallpapers.iter().position(|wallpaper| wallpaper.id == id) {
-            self.wallpapers.remove(index).delete_files();
+            self.wallpapers.remove(index);
+            delete_files(id);
         }
         if self.active == Some(id) {
             self.active = None;
@@ -177,6 +213,36 @@ mod tests {
         assert_eq!((library.active, library.wallpapers.len()), (None, 0));
         assert!(!library.wants_to_start_with_windows(), "nothing is left to start for");
         assert!(library.add(Path::new("sky.mp4")) > forest, "ids are never used twice");
+    }
+
+    #[test]
+    fn a_better_copy_takes_the_place_of_the_old_one() {
+        let mut library = Library::default();
+        let sea = library.add(Path::new("sea.mp4"));
+        let forest = library.add(Path::new("forest.mp4"));
+        let better = library.begin_better_copy(sea).unwrap();
+        assert!(better > forest);
+        assert_eq!((library.wallpapers.len(), library.get(sea).unwrap().attempts), (2, 1), "nothing else yet");
+        library.take_better_copy(sea, better);
+        assert_eq!(library.wallpapers[0], Wallpaper { id: better, source: "sea.mp4".into(), attempts: 0 });
+        assert_eq!((library.wallpapers.len(), library.active), (2, Some(forest)));
+        let better = library.begin_better_copy(forest).unwrap();
+        library.take_better_copy(forest, better);
+        assert_eq!(library.active, Some(better), "it stays on the screens");
+        library.take_better_copy(1000, 1001);
+        assert!(library.get(1001).is_none() && library.begin_better_copy(1000).is_none());
+    }
+
+    #[test]
+    fn nobody_tries_for_ever() {
+        let mut library = Library::default();
+        let sea = library.add(Path::new("sea.mp4"));
+        assert!((0..10).all(|_| {
+            let has_begun = library.begin_better_copy(sea).is_some();
+            library.forget_attempt(sea);
+            has_begun
+        }));
+        assert_eq!((0..10).filter(|_| library.begin_better_copy(sea).is_some()).count(), 3);
     }
 
     #[test]

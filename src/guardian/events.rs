@@ -33,6 +33,7 @@ pub enum Event {
     PlayerOpened(HWND),
     PlayerShowing(HWND),
     PlayerAsleep { player: HWND, position: u64 },
+    PlayerStumbles(HWND),
 
     ScreensChanged,
     ExplorerStarted,
@@ -71,6 +72,7 @@ impl Events {
             PLAYER_OPENED => Event::PlayerOpened(window),
             PLAYER_SHOWING => Event::PlayerShowing(window),
             PLAYER_ASLEEP => Event::PlayerAsleep { player: window, position: lparam.0 as u64 },
+            PLAYER_STUMBLES => Event::PlayerStumbles(window),
             TRAY_EVENT => match lparam.0 as u32 & 0xFFFF {
                 NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => Event::OpenPanel,
                 WM_CONTEXTMENU => Event::OpenMenu,

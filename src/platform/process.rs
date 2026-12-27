@@ -192,6 +192,14 @@ pub fn release_unused_memory() {
 #[cfg(test)]
 pub const SLEEPER: [&str; 3] = ["platform::sandbox::tests::stay_for_ever", "--exact", "--ignored"];
 
+/// For tests that look at a whole process: runs a test that is ignored
+/// otherwise, and nothing else, in a process of its own.
+#[cfg(test)]
+pub fn run_alone(test: &str) {
+    let mut child = Family::new().unwrap().spawn(&[test, "--exact", "--ignored"]).unwrap();
+    assert!(child.wait().unwrap().success(), "{test} has failed");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

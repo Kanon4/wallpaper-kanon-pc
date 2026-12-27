@@ -1,4 +1,4 @@
-//! The file dialog of Windows, set up for videos.
+//! The file dialog of Windows, set up for videos and GIFs.
 
 use crate::platform::log;
 use crate::words::Words;
@@ -10,9 +10,9 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-/// What people usually have and Windows can open. "All files" is there for the
-/// rest.
-const VIDEO_FILES: PCWSTR = w!("*.mp4;*.mkv;*.webm;*.mov;*.avi;*.wmv;*.m4v;*.ts;*.m2ts;*.3gp;*.asf");
+/// What people usually have and the converter can open. "All files" is there for
+/// the rest.
+const VIDEO_FILES: PCWSTR = w!("*.mp4;*.gif;*.mkv;*.webm;*.mov;*.avi;*.wmv;*.m4v;*.ts;*.m2ts;*.3gp;*.asf");
 
 /// Returns when the user has chosen a video or closed the dialog.
 pub fn choose_video(owner: HWND, words: &Words) -> Option<OsString> {

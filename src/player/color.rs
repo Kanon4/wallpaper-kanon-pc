@@ -1,6 +1,6 @@
-//! Plan B for graphics cards whose compositor only accepts RGB pictures: the
-//! card's video processor converts every frame. It costs some memory, which is
-//! why [`Copies`](super::copies::Copies) tries to do without it first.
+//! Gives a picture the colors of ordinary programs, for the second kind of
+//! [`Copies`](super::copies::Copies). The video processor of the graphics card
+//! does the work.
 
 use super::decoder::Canvas;
 use super::stage::VIDEO_COLORS;

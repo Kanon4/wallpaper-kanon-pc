@@ -98,6 +98,18 @@ impl Decoder {
         })
     }
 
+    /// Goes on with another hardware decoder that is just like this one. The next
+    /// frame has to be a keyframe.
+    pub fn renew(&mut self, gpu: &Gpu) -> Result<()> {
+        let device: ID3D11VideoDevice = gpu.device.cast()?;
+        let (mut description, mut config) = Default::default();
+        unsafe {
+            self.decoder.GetCreationParameters(&mut description, &mut config)?;
+            self.decoder = device.CreateVideoDecoder(&description, &config)?;
+        }
+        Ok(())
+    }
+
     pub fn canvases(&self) -> &[Canvas] {
         &self.canvases
     }

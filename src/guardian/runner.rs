@@ -2,13 +2,14 @@
 //! it without a gap, and helps it up when it falls.
 
 use super::mood::Mood;
+use super::recovery::{Fall, Recovery};
 use crate::messages::*;
 use crate::platform::geometry::Rect;
 use crate::platform::log;
 use crate::platform::process::Family;
 use crate::platform::screens::Screen;
 use crate::platform::window;
-use crate::player::Show;
+use crate::player::{Method, Show, Trouble};
 use std::ffi::OsString;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -19,7 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
 /// anything in here changes, a new player takes over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
-    pub wallpaper: u32,
+    /// The number of a light copy, nearly always the one of the wallpaper.
+    pub copy: u32,
     pub screens: Vec<Screen>,
     /// The rectangle around all screens, also those without a wallpaper.
     pub desktop: Rect,
@@ -30,8 +32,10 @@ struct Player {
     /// Known as soon as the player listens.
     window: Option<HWND>,
     scene: Scene,
+    method: Method,
     started: Instant,
-    is_showing: bool,
+    /// Since when its pictures can be seen.
+    showing_since: Option<Instant>,
     /// The last thing it was told, and when.
     mood: Mood,
     told: Instant,
@@ -56,6 +60,10 @@ impl Player {
         }
     }
 
+    fn is_showing(&self) -> bool {
+        self.showing_since.is_some()
+    }
+
     fn is_window(&self, window: HWND) -> bool {
         self.window == Some(window)
     }
@@ -66,7 +74,7 @@ impl Player {
 
     /// Something hangs, most likely the driver of the graphics card.
     fn is_stuck(&self) -> bool {
-        let does_not_start = !self.is_showing && self.started.elapsed() > Duration::from_secs(30);
+        let does_not_start = !self.is_showing() && self.started.elapsed() > Duration::from_secs(30);
         let does_not_leave = self.mood == Mood::Sleep && self.told.elapsed() > Duration::from_secs(5);
         does_not_start || does_not_leave
     }
@@ -77,23 +85,14 @@ pub struct Runner {
     player: Option<Player>,
     /// The last wallpaper stays on the screens until the new one is visible.
     predecessor: Option<Player>,
-    /// Which wallpaper went to sleep, and where it continues.
+    /// Which copy went to sleep, and where it continues.
     bookmark: Option<(u32, u64)>,
-    /// How often the player has fallen in a row, and when it may try again.
-    falls: u32,
-    rests_until: Option<Instant>,
+    recovery: Recovery,
 }
-
-/// After this many falls in a row the player gets careful.
-const ENOUGH_FALLS: u32 = 2;
-/// After this many falls in a row the computer obviously cannot do it.
-const MOST_FALLS: u32 = 5;
-/// A player that ran this long was fine. Its fall is a new story.
-const GOOD_RUN: Duration = Duration::from_secs(60);
 
 impl Runner {
     pub fn new(guardian: HWND) -> Self {
-        Self { guardian, player: None, predecessor: None, bookmark: None, falls: 0, rests_until: None }
+        Self { guardian, player: None, predecessor: None, bookmark: None, recovery: Recovery::default() }
     }
 
     /// Brings the player into the wanted state, step by step. Safe to call at
@@ -104,11 +103,18 @@ impl Runner {
             self.bookmark = None;
             return;
         };
-        if !self.player.as_ref().is_some_and(|player| player.scene == *scene) {
+        if self.recovery.ends_detour() {
+            log::line("now the pictures get another chance without copies");
+        }
+        let method = self.recovery.method;
+        // Another method is worth a new player, but not while it would only make
+        // a frozen picture jump.
+        let is_right = |player: &Player| player.scene == *scene && (player.method == method || mood != Mood::Play);
+        if !self.player.as_ref().is_some_and(is_right) {
             if mood == Mood::Sleep {
                 // Nobody would see the change. Start when somebody looks.
                 self.stop();
-            } else if self.may_start() {
+            } else if self.recovery.may_start() {
                 self.start(scene, family);
             }
             return;
@@ -116,7 +122,7 @@ impl Runner {
         if let Some(player) = &mut self.player {
             // A sleeping player is already on its way out, and a new one has
             // to show its first picture before anything else.
-            if player.is_showing && player.mood != mood && player.mood != Mood::Sleep {
+            if player.is_showing() && player.mood != mood && player.mood != Mood::Sleep {
                 player.tell(mood);
             }
         }
@@ -126,16 +132,18 @@ impl Runner {
         // Good for one wake-up. If a playing wallpaper is replaced later, an
         // old position and its still would only confuse.
         let position = match self.bookmark.take() {
-            Some((wallpaper, position)) if wallpaper == scene.wallpaper => position,
+            Some((copy, position)) if copy == scene.copy => position,
             _ => 0,
         };
         let show = Show {
             guardian: self.guardian,
-            wallpaper: scene.wallpaper,
+            wallpaper: scene.copy,
             position,
-            is_careful: self.falls >= ENOUGH_FALLS,
+            method: self.recovery.method,
             screens: scene.screens.iter().map(|screen| screen.id.clone()).collect(),
         };
+        // Every player writes some lines, and a computer can run for months.
+        log::trim_old_lines();
         let mut arguments = vec![OsString::from("--play")];
         arguments.extend(show.to_arguments());
         match family.spawn(&arguments) {
@@ -144,20 +152,21 @@ impl Runner {
                     process,
                     window: None,
                     scene: scene.clone(),
+                    method: self.recovery.method,
                     started: Instant::now(),
-                    is_showing: false,
+                    showing_since: None,
                     mood: Mood::Play,
                     told: Instant::now(),
                 };
                 if let Some(last) = self.player.replace(player) {
                     // If it never got to show anything, the one before it is
                     // still what the user sees.
-                    if last.is_showing { self.retire(last) } else { last.dismiss() }
+                    if last.is_showing() { self.retire(last) } else { last.dismiss() }
                 }
             }
             Err(error) => {
                 log::line(&format!("cannot start the player: {error}"));
-                self.note_fall();
+                self.recovery.rest();
             }
         }
     }
@@ -178,14 +187,27 @@ impl Runner {
     pub fn start_over(&mut self) {
         self.forgive();
         if let Some(player) = self.player.take() {
-            if player.is_showing { self.retire(player) } else { player.dismiss() }
+            if player.is_showing() { self.retire(player) } else { player.dismiss() }
         }
     }
 
     /// Something has changed, so earlier falls no longer count.
     pub fn forgive(&mut self) {
-        self.falls = 0;
-        self.rests_until = None;
+        self.recovery = Recovery::default();
+    }
+
+    /// Why there is no wallpaper although there should be one.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.recovery.trouble
+    }
+
+    pub fn has_given_up(&self) -> bool {
+        self.recovery.has_given_up()
+    }
+
+    /// Since when this copy can be seen, if it is the newest one.
+    pub fn shows(&self, copy: u32) -> Option<Instant> {
+        self.player.as_ref().filter(|player| player.scene.copy == copy).and_then(|player| player.showing_since)
     }
 
     pub fn processes(&self) -> impl Iterator<Item = &Child> {
@@ -208,7 +230,8 @@ impl Runner {
         if let Some(player) = &mut self.player
             && player.is_window(window)
         {
-            player.is_showing = true;
+            player.showing_since.get_or_insert_with(Instant::now);
+            self.recovery.trouble = None;
             if let Some(predecessor) = self.predecessor.take() {
                 predecessor.dismiss();
             }
@@ -219,12 +242,24 @@ impl Runner {
         if let Some(player) = &self.player
             && player.is_window(window)
         {
-            self.bookmark = Some((player.scene.wallpaper, position));
+            self.bookmark = Some((player.scene.copy, position));
         }
     }
 
-    /// Notices players that have ended, and ends those that hang. Returns false
-    /// when the player has fallen so often that trying again makes no sense.
+    /// The pictures come too late. The player says it every second, until another
+    /// one takes over.
+    pub fn on_stumbling(&mut self, window: HWND) {
+        if let Some(player) = &self.player
+            && player.is_window(window)
+            && self.recovery.method == Method::Lightest
+        {
+            log::line("too many pictures come too late, so for some time they are copied");
+            self.recovery.on_stumble(player.started.elapsed());
+        }
+    }
+
+    /// Notices players that have ended, and ends those that hang. True if one has
+    /// fallen.
     pub fn check_processes(&mut self) -> bool {
         self.predecessor.take_if(Player::has_ended);
         if let Some(player) = &mut self.player
@@ -233,25 +268,16 @@ impl Runner {
             log::line("the player does not answer any more");
             let _ = player.process.kill();
         }
-        let Some(mut player) = self.player.take_if(Player::has_ended) else { return true };
+        let Some(mut player) = self.player.take_if(Player::has_ended) else { return false };
         if player.mood == Mood::Sleep {
-            return true;
+            return false;
         }
         let (run, status) = (player.started.elapsed(), player.process.try_wait().ok().flatten());
-        log::line(&format!("the player ended by itself after {run:.1?}: {status:?}"));
-        if run > GOOD_RUN {
-            self.forgive();
-        }
-        self.note_fall();
-        self.falls < MOST_FALLS
-    }
-
-    fn note_fall(&mut self) {
-        self.falls += 1;
-        self.rests_until = Some(Instant::now() + Duration::from_secs(1 << self.falls));
-    }
-
-    fn may_start(&self) -> bool {
-        self.falls < MOST_FALLS && self.rests_until.is_none_or(|until| Instant::now() >= until)
+        let method = player.method;
+        log::line(&format!("the player ended by itself after {run:.1?} with method {method:?}: {status:?}"));
+        let code = status.and_then(|status| status.code()).unwrap_or_default();
+        let trouble = Trouble::from_exit_code(code as u32);
+        self.recovery.on_fall(&Fall { run, was_showing: player.is_showing(), trouble });
+        true
     }
 }

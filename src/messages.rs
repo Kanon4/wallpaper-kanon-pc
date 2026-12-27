@@ -42,8 +42,8 @@ pub const START_WITH_WINDOWS: u32 = WM_APP + 14;
 pub const LIBRARY_CHANGED: u32 = WM_APP + 20;
 /// Video `wparam` did not work out. `lparam` is a `Failure`.
 pub const CONVERT_FAILED: u32 = WM_APP + 21;
-/// The player gave up several times in a row.
-pub const PLAYER_FAILED: u32 = WM_APP + 22;
+/// How the player is doing. `lparam` is a `Trouble`, or 0 if there is none.
+pub const PLAYER_HEALTH: u32 = WM_APP + 22;
 
 // Porter to Guardian, and passed on to the Panel.
 /// The light copy of wallpaper `wparam` is `lparam` percent done.
@@ -63,6 +63,8 @@ pub const PLAYER_OPENED: u32 = WM_APP + 50;
 pub const PLAYER_SHOWING: u32 = WM_APP + 51;
 /// The player is about to exit. `lparam` is where to continue later.
 pub const PLAYER_ASLEEP: u32 = WM_APP + 52;
+/// Too many pictures come too late, although the player has done its best.
+pub const PLAYER_STUMBLES: u32 = WM_APP + 53;
 
 /// Sends a message without waiting for an answer. If the other side is gone,
 /// there is nobody left who would miss it.

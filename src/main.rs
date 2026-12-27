@@ -26,7 +26,6 @@ mod player;
 mod porter;
 mod words;
 
-use converter::Failure;
 use platform::{log, process, rights};
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -49,20 +48,23 @@ fn main() -> ExitCode {
             None => misunderstood(),
         },
         "--play" => match player::Show::from_arguments(details) {
-            Some(show) => be("player", || player::run(show)),
+            Some(show) => {
+                log::start("player");
+                tell_the_parent(player::run(show).map_err(|trouble| trouble as u8))
+            }
             None => misunderstood(),
         },
         "--porter" => match porter::Job::from_arguments(details) {
             Some(job) => {
                 log::start("porter");
-                tell_the_parent(porter::run(&job))
+                tell_the_parent(porter::run(&job).map_err(|failure| failure as u8))
             }
             None => misunderstood(),
         },
 
         // Started by the porter.
         "--convert" => match converter::Task::from_arguments(details) {
-            Some(task) => tell_the_parent(converter::run(task)),
+            Some(task) => tell_the_parent(converter::run(task).map_err(|failure| failure as u8)),
             None => misunderstood(),
         },
         _ => misunderstood(),
@@ -97,9 +99,9 @@ fn be(role: &'static str, run: impl FnOnce() -> windows::core::Result<()>) -> Ex
     }
 }
 
-/// What went wrong with a video is in the exit code.
-fn tell_the_parent(result: Result<(), Failure>) -> ExitCode {
-    result.map_or_else(|failure| ExitCode::from(failure as u8), |()| ExitCode::SUCCESS)
+/// What went wrong is in the exit code.
+fn tell_the_parent(result: Result<(), u8>) -> ExitCode {
+    result.map_or_else(ExitCode::from, |()| ExitCode::SUCCESS)
 }
 
 fn misunderstood() -> ExitCode {

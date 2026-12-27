@@ -8,6 +8,8 @@
 mod coverage;
 mod events;
 mod mood;
+mod recovery;
+mod renewal;
 mod runner;
 mod session;
 mod tray;
@@ -15,21 +17,27 @@ mod watcher;
 mod workshop;
 
 use crate::app;
-use crate::library::{Library, Wallpaper};
+use crate::converter::{self, Failure};
+use crate::library::{self, Library, Wallpaper};
 use crate::messages::*;
+use crate::pack::PackReader;
 use crate::panel;
 use crate::platform::autostart;
 use crate::platform::controls;
 use crate::platform::geometry::Rect;
 use crate::platform::log;
+use crate::platform::paths;
 use crate::platform::process::{self, Family};
 use crate::platform::sandbox;
 use crate::platform::screens::{self, Screen};
+use crate::platform::system;
 use crate::platform::window::{self, Look};
+use crate::player::Trouble;
 use crate::porter::Job;
 use crate::words::LanguageChoice;
 use events::{Event, Events};
 use mood::{Mood, Situation, TIME_TO_FALL_ASLEEP};
+use renewal::{PROBATION, Renewal, Renewer};
 use runner::{Runner, Scene};
 use session::Session;
 use std::os::windows::io::AsRawHandle;
@@ -66,8 +74,7 @@ pub fn run(opens_panel: bool) -> Result<()> {
         }
         return Ok(());
     }
-    log::trim_old_lines();
-    log::line(&format!("{} {} starts", app::NAME, app::VERSION));
+    log::line(&format!("{} {} starts on {}", app::NAME, app::VERSION, system::version()));
 
     let events = Events::new();
     // An ordinary window that is never shown. The kind that only exists for
@@ -138,11 +145,14 @@ struct Guardian {
     tray: Tray,
     library: Library,
     workshop: Workshop,
+    renewer: Renewer,
     runner: Runner,
 
     panel: Option<Child>,
     /// Null until the panel says hello.
     panel_window: HWND,
+    /// What the user knows about the player.
+    reported: Option<Trouble>,
 
     session: Session,
     watcher: Watcher,
@@ -153,6 +163,7 @@ struct Guardian {
     scene: Option<Scene>,
     /// Since when nobody can see the wallpaper.
     hidden_since: Option<Instant>,
+    is_asleep: bool,
     last_look: Instant,
     next_look: Instant,
     next_tidy: Instant,
@@ -167,15 +178,18 @@ impl Guardian {
             tray: Tray::new(window),
             library: Library::load()?,
             workshop: Workshop::default(),
+            renewer: Renewer::default(),
             runner: Runner::new(window),
             panel: None,
             panel_window: HWND::default(),
+            reported: None,
             session: Session::watch(window),
             watcher: Watcher::start(),
             screens: screens::all(),
             screens_changed: None,
             scene: None,
             hidden_since: None,
+            is_asleep: false,
             last_look: Instant::now(),
             next_look: Instant::now(),
             next_tidy: Instant::now() + TIDY_AFTER,
@@ -206,7 +220,10 @@ impl Guardian {
             Event::OpenMenu => self.open_menu(),
             Event::Quit => self.is_running = false,
 
-            Event::PanelOpened(window) if self.is_our_panel(window) => self.panel_window = window,
+            Event::PanelOpened(window) if self.is_our_panel(window) => {
+                self.panel_window = window;
+                self.reported = None;
+            }
             Event::PanelOpened(_) => {}
             Event::Activate(id) => {
                 self.library.activate(id);
@@ -238,6 +255,10 @@ impl Guardian {
                 self.look_soon();
             }
             Event::PlayerAsleep { player, position } => self.runner.on_asleep(player, position),
+            Event::PlayerStumbles(player) => {
+                self.runner.on_stumbling(player);
+                self.look_soon();
+            }
 
             Event::ScreensChanged => self.screens_changed = Some(Instant::now()),
             Event::ExplorerStarted => {
@@ -274,10 +295,16 @@ impl Guardian {
 
     /// Every change of the library ends here.
     fn on_library_changed(&mut self) {
+        // Somebody is waiting for a new video. The better copy can wait.
+        let is_making_better_copy = self.renewer.current.is_some_and(|renewal| !renewal.is_on_probation);
+        if is_making_better_copy && self.library.wallpapers.iter().any(|wallpaper| !wallpaper.is_ready()) {
+            self.forget_better_copy();
+        }
         self.library.save();
         autostart::set(self.library.wants_to_start_with_windows());
         for wallpaper in self.library.wallpapers.iter().filter(|wallpaper| !wallpaper.is_ready()) {
-            let job = Job { id: wallpaper.id, guardian: self.window, source: wallpaper.source.clone() };
+            let source = wallpaper.source.clone();
+            let job = Job { id: wallpaper.id, guardian: self.window, is_asked_for: true, source };
             self.workshop.add(job, &self.family);
         }
         self.set_the_scene();
@@ -288,36 +315,126 @@ impl Guardian {
     /// work now, so the player gets all its chances again.
     fn set_the_scene(&mut self) {
         let is_ready = |id: &u32| self.library.get(*id).is_some_and(Wallpaper::is_ready);
-        let current = self.scene.as_ref().map(|scene| scene.wallpaper);
+        let current = self.current_wallpaper();
         let wallpaper = match self.library.active {
             Some(active) if is_ready(&active) => Some(active),
             // Still being prepared. The one before it keeps playing until then.
             Some(_) => current.filter(is_ready),
             None => None,
         };
-        let screens = self.library.chosen_screens(&self.screens);
-        self.scene = wallpaper.map(|wallpaper| Scene { wallpaper, screens, desktop: screens::whole_desktop() });
+        // Only the one on the screens gets a better copy.
+        if self.renewer.current.is_some_and(|renewal| Some(renewal.old) != wallpaper) {
+            self.forget_better_copy();
+        }
+        self.renewer.on_change();
+        let (screens, desktop) = (self.library.chosen_screens(&self.screens), screens::whole_desktop());
+        self.scene = wallpaper.map(|id| Scene { copy: self.renewer.copy_of(id), screens, desktop });
         self.runner.forgive();
         self.look_soon();
     }
 
+    /// The one that should be on the screens right now.
+    fn current_wallpaper(&self) -> Option<u32> {
+        self.scene.as_ref().map(|scene| self.renewer.wallpaper_of(scene.copy))
+    }
+
+    /// Has a better copy made of the wallpaper on the screens if there can be
+    /// one, or ends the probation of the one that is there.
+    fn renew_if_it_is_time(&mut self, is_playing: bool) {
+        if let Some(renewal) = self.renewer.current.filter(|renewal| renewal.is_on_probation) {
+            if self.runner.shows(renewal.new).is_some_and(|since| since.elapsed() >= PROBATION) {
+                log::line(&format!("wallpaper {} goes on as {}", renewal.old, renewal.new));
+                self.library.take_better_copy(renewal.old, renewal.new);
+                self.renewer.current = None;
+                self.on_library_changed();
+            }
+            return;
+        }
+        let is_calm = is_playing && self.workshop.current().is_none();
+        if !self.renewer.may_check(is_calm, Instant::now()) {
+            return;
+        }
+        let Some(old) = self.current_wallpaper().filter(|id| !self.renewer.had_chance(*id)) else { return };
+        let could_be_better = PackReader::open(&paths::pack_file(old))
+            .is_ok_and(|copy| converter::could_be_better(copy.header(), &screens::sizes()));
+        if could_be_better
+            && let Some(new) = self.library.begin_better_copy(old)
+            && let Some(source) = self.library.get(old).map(|wallpaper| wallpaper.source.clone())
+        {
+            log::line(&format!("wallpaper {old} gets a better copy with the number {new}"));
+            self.library.save();
+            self.renewer.begin(old, new);
+            let job = Job { id: new, guardian: self.window, is_asked_for: false, source };
+            self.workshop.add(job, &self.family);
+        }
+    }
+
+    /// The porter has finished with a better copy. If there is none, the old one
+    /// is as good as ever.
+    fn on_better_copy(&mut self, failure: Option<Failure>) {
+        match failure {
+            None if self.is_of_the_same_video() => self.renewer.try_it(),
+            None => self.give_up_better_copy("the file is another video now"),
+            // Maybe its disk is plugged in again tomorrow.
+            Some(Failure::NotHere) => self.forget_better_copy(),
+            Some(failure) => self.give_up_better_copy(&format!("{failure:?}")),
+        }
+        self.set_the_scene();
+    }
+
+    /// Somebody may have given the name to another file. That one must not come
+    /// to the desktop without having been chosen. However a copy is made, it has
+    /// as many pictures as every other copy of the same video.
+    fn is_of_the_same_video(&self) -> bool {
+        let Some(Renewal { old, new, .. }) = self.renewer.current else { return false };
+        let pictures = |id| PackReader::open(&paths::pack_file(id)).map_or(0, |copy| copy.header().pictures());
+        pictures(new) > 0 && pictures(new) == pictures(old)
+    }
+
+    fn give_up_better_copy(&mut self, reason: &str) {
+        if let Some(renewal) = self.renewer.current.take() {
+            log::line(&format!("wallpaper {} keeps its old copy: {reason}", renewal.old));
+            library::delete_files(renewal.new);
+        }
+    }
+
+    /// This is not a good moment, so it gets another chance.
+    fn forget_better_copy(&mut self) {
+        if let Some(renewal) = self.renewer.current.take() {
+            log::line(&format!("wallpaper {} keeps its old copy for now", renewal.old));
+            self.workshop.cancel(renewal.new, &self.family);
+            library::delete_files(renewal.new);
+            self.library.forget_attempt(renewal.old);
+            self.library.save();
+        }
+    }
+
     /// Notices child processes that have ended.
     fn check_children(&mut self) {
-        if let Some((id, result)) = self.workshop.take_result(&self.family) {
-            if let Err(failure) = result {
-                let was_active = self.library.active == Some(id);
-                self.library.remove(id);
-                if was_active && let Some(scene) = &self.scene {
-                    self.library.activate(scene.wallpaper);
+        match self.workshop.take_result(&self.family) {
+            Some((id, result)) if self.renewer.is_making(id) => self.on_better_copy(result.err()),
+            Some((id, result)) => {
+                if let Err(failure) = result {
+                    let was_active = self.library.active == Some(id);
+                    self.library.remove(id);
+                    if was_active && let Some(current) = self.current_wallpaper() {
+                        self.library.activate(current);
+                    }
+                    let words = self.library.language.words();
+                    self.report(CONVERT_FAILED, failure as isize, words.failure(failure));
                 }
-                let words = self.library.language.words();
-                self.report(CONVERT_FAILED, failure as isize, words.failure(failure));
+                self.on_library_changed();
             }
-            self.on_library_changed();
+            None => {}
         }
-        if !self.runner.check_processes() {
-            self.report(PLAYER_FAILED, 0, self.library.language.words().cannot_play);
+        if self.runner.check_processes() {
+            if self.renewer.current.is_some_and(|renewal| renewal.is_on_probation) {
+                self.give_up_better_copy("the new one does not play");
+                self.set_the_scene();
+            }
+            self.look_soon();
         }
+        self.report_trouble();
         if let Some(panel) = &mut self.panel
             && panel.try_wait().is_ok_and(|status| status.is_some())
         {
@@ -327,12 +444,25 @@ impl Guardian {
         }
     }
 
+    /// Tells the user why there is no wallpaper, and the panel also when that is
+    /// over.
+    fn report_trouble(&mut self) {
+        // Without a panel nobody is waiting for it. Then only the end counts.
+        let is_news = |_: &Trouble| !self.panel_window.is_invalid() || self.runner.has_given_up();
+        let trouble = self.runner.trouble().filter(is_news);
+        if trouble != self.reported {
+            self.reported = trouble;
+            let text = trouble.map_or("", |trouble| self.library.language.words().trouble(trouble));
+            self.report(PLAYER_HEALTH, trouble.map_or(0, |trouble| trouble as isize), text);
+        }
+    }
+
     /// Tells the user about a problem: in the panel, or else at the tray icon.
     fn report(&self, message: u32, detail: isize, text: &str) {
-        if self.panel_window.is_invalid() {
-            self.tray.say(app::NAME, text);
-        } else {
+        if !self.panel_window.is_invalid() {
             post(self.panel_window, message, 0, detail);
+        } else if !text.is_empty() {
+            self.tray.say(app::NAME, text);
         }
     }
 
@@ -372,6 +502,7 @@ impl Guardian {
         }
         let mood = self.mood();
         self.runner.arrange(self.scene.as_ref(), mood, &self.family);
+        self.renew_if_it_is_time(mood == Mood::Play);
         self.watcher.follow_front_window();
         self.tray.show();
     }
@@ -398,15 +529,21 @@ impl Guardian {
             is_remote: self.session.is_remote(),
             is_saving_battery: self.session.is_saving_battery,
         };
-        let mood = situation.mood();
-        if mood != Mood::Sleep {
+        let Some(reason) = situation.why_nobody_sees_it() else {
             self.hidden_since = None;
-            return mood;
-        }
+            self.is_asleep = false;
+            return situation.mood();
+        };
         let since = *self.hidden_since.get_or_insert_with(Instant::now);
         // Only a player that is already there is worth keeping for a while.
-        let waits = self.runner.is_busy() && since.elapsed() < TIME_TO_FALL_ASLEEP;
-        if waits { Mood::Freeze } else { Mood::Sleep }
+        if self.runner.is_busy() && since.elapsed() < TIME_TO_FALL_ASLEEP {
+            return Mood::Freeze;
+        }
+        if !self.is_asleep {
+            self.is_asleep = true;
+            log::line(&format!("nobody can see the wallpaper, {reason}"));
+        }
+        Mood::Sleep
     }
 
     fn open_panel(&mut self) {
@@ -443,6 +580,7 @@ impl Guardian {
     fn say_goodbye(&mut self) {
         self.runner.stop();
         self.tray.remove();
+        self.forget_better_copy();
         self.workshop.stop();
         sandbox::delete_leftovers();
         log::line("goodbye");

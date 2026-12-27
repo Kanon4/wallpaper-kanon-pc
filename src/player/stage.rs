@@ -4,6 +4,7 @@
 //! screens show it. Windows' own compositor stretches it over each screen, so
 //! a second or a bigger screen costs us nothing extra.
 
+use super::Method;
 use super::clock::Clock;
 use super::copies::Copies;
 use super::decoder::{Decoder, Layout};
@@ -43,14 +44,14 @@ enum Way {
 }
 
 impl Way {
-    fn choose(gpu: &Gpu, header: &Header, decoder: &Decoder) -> Result<Self> {
+    fn choose(gpu: &Gpu, header: &Header, decoder: &Decoder, method: Method) -> Result<Self> {
         if decoder.layout() == Layout::Separate {
             match Direct::new(gpu, header, decoder) {
                 Ok(direct) => return Ok(Self::Direct(direct)),
-                Err(error) => log::line(&format!("the pictures have to be copied: {error}")),
+                Err(error) => log::line(&format!("the short way to the screens is closed: {error}")),
             }
         }
-        Ok(Self::Copies(Copies::new(gpu, header)?))
+        Ok(Self::Copies(Copies::new(gpu, header, method)?))
     }
 
     fn pieces(&self) -> &[Piece] {
@@ -63,8 +64,15 @@ impl Way {
 
 impl Stage {
     /// `screens` are measured from the corner of `window`.
-    pub fn new(gpu: &Gpu, window: HWND, header: &Header, screens: &[Rect], decoder: &Decoder) -> Result<Self> {
-        let way = Way::choose(gpu, header, decoder)?;
+    pub fn new(
+        gpu: &Gpu,
+        window: HWND,
+        header: &Header,
+        screens: &[Rect],
+        decoder: &Decoder,
+        method: Method,
+    ) -> Result<Self> {
+        let way = Way::choose(gpu, header, decoder, method)?;
         unsafe {
             let device: IDCompositionDevice = DCompositionCreateDevice(None::<&IDXGIDevice>)?;
             let target = device.CreateTargetForHwnd(window, true)?;
@@ -100,11 +108,18 @@ impl Stage {
         }
     }
 
+    /// True if none can be left out. On the short way the decoder has only two
+    /// canvases. While the screens show one of them, it cannot go on without
+    /// changing them.
+    pub fn needs_every_picture(&self) -> bool {
+        matches!(self.way, Way::Direct(_))
+    }
+
     /// Shows the newest picture of the decoder.
     pub fn show(&self, decoder: &Decoder, clock: &mut Clock) -> Result<()> {
         match &self.way {
             Way::Direct(direct) => direct.show(decoder.picture()),
-            // This may take a while, and then the clock has to know.
+            // Here the driver may have a brake.
             Way::Copies(copies) => clock.watch(|| copies.show(decoder.picture())),
         }
     }

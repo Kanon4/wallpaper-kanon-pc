@@ -3,7 +3,7 @@
 //! Many videos fade in from black, and a black card tells the user nothing. So
 //! we look at a few frames until one is bright enough.
 
-use super::transcode::pixels;
+use super::media::pixels;
 use crate::picture::{Nv12, Picture};
 use crate::platform::geometry::Size;
 use std::fs::File;

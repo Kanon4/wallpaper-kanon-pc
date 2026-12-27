@@ -30,6 +30,13 @@ impl<'a> Nv12<'a> {
         let is_whole = width >= 2 && height >= 2 && pitch >= width && rows >= height;
         (is_whole && chroma.len() >= pitch * (height / 2)).then_some(Self { luma, chroma, pitch, size })
     }
+
+    /// True if the numbers for the color are all 0. No picture is like that, not
+    /// even a gray one: there they are 128.
+    pub fn has_lost_its_colors(&self) -> bool {
+        let rows = self.chroma.chunks(self.pitch).take(self.size.height as usize / 2);
+        rows.flat_map(|row| &row[..self.size.width as usize]).all(|&color| color == 0)
+    }
 }
 
 const BMP_HEADER_BYTES: usize = 54;

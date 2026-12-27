@@ -37,13 +37,27 @@ const COMPLETELY_HIDDEN: f32 = 0.005;
 
 impl Situation {
     pub fn mood(&self) -> Mood {
-        let nobody_looks = !self.is_display_on || self.is_locked || self.is_remote;
-        if nobody_looks || self.visible < COMPLETELY_HIDDEN {
+        if self.why_nobody_sees_it().is_some() {
             Mood::Sleep
         } else if self.visible < WORTH_PLAYING || self.has_full_screen_app || self.is_saving_battery {
             Mood::Freeze
         } else {
             Mood::Play
+        }
+    }
+
+    /// `None` if somebody can see the wallpaper.
+    pub fn why_nobody_sees_it(&self) -> Option<&'static str> {
+        if !self.is_display_on {
+            Some("the display is off")
+        } else if self.is_locked {
+            Some("the computer is locked")
+        } else if self.is_remote {
+            Some("this is a remote session")
+        } else if self.visible < COMPLETELY_HIDDEN {
+            Some("other windows cover it")
+        } else {
+            None
         }
     }
 }

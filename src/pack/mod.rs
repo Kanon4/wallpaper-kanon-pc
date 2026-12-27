@@ -53,6 +53,10 @@ pub const LONGEST_DURATION: u32 = 600_000_000;
 /// millisecond would keep the graphics card busy all day.
 pub const SHORTEST_DURATION: u32 = 150_000;
 
+/// How the converter makes a pack today. This grows by one whenever new packs
+/// become clearly better. Then the guardian has the old ones made again.
+pub const RECIPE: u32 = 1;
+
 /// `DXVA_Slice_H264_Short` and its twin for HEVC: where a slice starts, how long
 /// it is, one flag.
 pub const SLICE_BYTES: usize = 10;
@@ -204,6 +208,9 @@ pub struct Header {
     /// The size of the user's video before it was made light.
     pub source_width: u32,
     pub source_height: u32,
+    /// The [`RECIPE`] of the converter that has made it. Those from before there
+    /// was one say 0.
+    pub recipe: u32,
 }
 
 impl Header {
@@ -221,6 +228,7 @@ impl Header {
             self.longest_frame,
             self.source_width,
             self.source_height,
+            self.recipe,
         ];
         let (slots, _) = bytes[4..].as_chunks_mut();
         for (slot, field) in slots.iter_mut().zip(fields) {
@@ -247,6 +255,7 @@ impl Header {
             longest_frame: next(),
             source_width: next(),
             source_height: next(),
+            recipe: next(),
         };
         let has_possible_surfaces = match cut {
             Cut::Whole => (1..=16).contains(&header.surfaces),
@@ -275,6 +284,11 @@ impl Header {
             }
         };
         has_possible_height && fits(self.width, self.coded_width, LARGEST.width)
+    }
+
+    /// How many pictures the wallpaper has. One that is cut counts once.
+    pub fn pictures(&self) -> u32 {
+        self.frames / self.cut.count()
     }
 
     /// The parts of the picture, from top to bottom.
@@ -401,6 +415,7 @@ mod tests {
             surfaces: 2,
             source_width: 3840,
             source_height: 2160,
+            recipe: RECIPE,
             ..Default::default()
         }
     }
@@ -458,6 +473,7 @@ mod tests {
             }
             let written = writer.finish().unwrap();
             assert_eq!((written.codec, written.cut, written.frames), (header.codec, header.cut, 2 * parts));
+            assert_eq!(written.pictures(), 2);
 
             let mut reader = PackReader::open(&path).unwrap();
             assert_eq!(*reader.header(), written);
@@ -553,6 +569,16 @@ mod tests {
         assert!(Header::from_bytes(&[0; HEADER_BYTES]).is_err());
         let empty = header().to_bytes();
         assert!(Header::from_bytes(&empty).is_err(), "a pack without frames cannot play");
+    }
+
+    #[test]
+    fn the_first_packs_do_not_know_about_recipes() {
+        let header = Header { frames: 1, longest_frame: 5000, ..header() };
+        let mut bytes = header.to_bytes();
+        // They end after the size of the user's video. The rest was always zero.
+        bytes[40..].fill(0);
+        assert_eq!(Header::from_bytes(&bytes).unwrap(), Header { recipe: 0, ..header });
+        assert_ne!(header.recipe, 0);
     }
 
     #[test]

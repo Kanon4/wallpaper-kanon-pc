@@ -4,6 +4,60 @@ All important changes of this project are listed here. The format is based on [K
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-27
+
+### Added
+
+- GIF files work. Choose one or drop it on the window, like a video. Each picture stays as long as the file says. A small GIF is made bigger while it is added: pixel art keeps its sharp squares, and everything else becomes smooth. While it plays it needs as little memory as a video.
+- Windows 10 from version 1607 on, so LTSB 2016 as well. The oldest one was 1803 before. On older versions the window would have been blurry on a screen with 150 % scaling, and most videos would have stuttered.
+
+### Changed
+
+- The wallpaper looks like your video now. Somebody wrote to me that some videos looked compressed, and that was true: in dark and smooth places like smoke, fog or a night sky, fine detail was lost, small squares appeared, and every two seconds the picture jumped a little. The light copy is much more exact now. It takes about twice as much space on the disk, and less than 0.05 MB more of memory.
+- Wallpapers that you already have get such a copy by themselves, as long as the original video is still in its place. This begins when the wallpaper has been playing for a minute, and the old copy stays until the new one has shown that it works. If you have deleted the video, everything stays as it is. The same goes for a video that is only in the cloud, for example in OneDrive, because nothing is downloaded for this.
+- The same happens when you connect a bigger screen. Until now you had to remove the wallpaper and add it again.
+- The program looks at every copy while it is being made. If the encoder of a graphics card works less exactly than it was told to, another way is tried.
+
+### Fixed
+
+- HDR videos lost their colors and became green if the graphics card could not help with preparing them.
+- If the driver of the graphics card crashes while a video is being prepared, the program tries again without the card. Before, there was only a message.
+- The percentage does not go back to 0 any more when a video needs a second attempt.
+
+## [1.4.3] - 2026-12-26
+
+### Changed
+
+- The program needs less memory while a wallpaper plays: 1.8 MB instead of 2.1 with a Full HD video, and 2.3 MB instead of 3.0 with a 2560x1440 one. Nearly all of it belongs to the driver of the graphics card, and a part of that is only used now and then. The program finds out which part this is and gives it back to Windows several times per second. The processor and the graphics card have as much work as before.
+
+### Fixed
+
+- When another program kept the graphics card very busy, the wallpaper went over to copying its pictures and stayed like that until something was changed or the program was started again. Copying needs more memory and about four times as much of the processor. Now the program tries the light way again after ten minutes. If the computer is really too slow for it, it tries less and less often.
+
+Nothing has to be added again.
+
+## [1.4.2] - 2026-12-26
+
+Two people told me that the wallpaper stuttered on their computers, and a third one saw no wallpaper at all on Windows 10. Thank you! I looked for the causes, and this is what I found and repaired.
+
+### Fixed
+
+- On some laptops the wallpaper showed only one or two pictures per second. If the driver of the graphics card needed a little more than a millisecond for a picture, the program believed that there was a limit for the pictures per second in its settings, and left out more and more of them. Now it can tell a slow driver from a limit.
+- On a computer with two graphics cards the wallpaper could run on the wrong one, if Windows or the driver prefers that card for programs. Then every picture had to travel to the other card, and the video stuttered. Now the program always finds out which card a screen is really plugged into.
+- Videos play evenly, also films with 24 pictures per second. The pictures follow the rhythm of the screen now. Before, some of them were left out and others stayed twice as long, in short bursts every few seconds.
+- The first pictures of a video do not rush any more. The first one takes longer than the others, and the ones after it tried to catch up.
+- On Windows 10, and on Windows 11 before version 24H2, the wallpaper could end up in an invisible window of the desktop. The program looked as if everything was fine, but there was nothing to see.
+- If a wallpaper could not be played, the program said nothing for half a minute, and every click started that time again. Now there is a message right away, and it disappears as soon as the wallpaper plays.
+- After a crash or a restart of Explorer the old wallpaper went on playing where nobody could see it, next to the new one, until the program was closed.
+
+### Changed
+
+- On Windows 11 the pictures go to the screens without being copied. If that turns out to be too slow on a computer, the program goes back to copying by itself. With a card from AMD it always copies, because some of their drivers spoil the upper lines of the picture otherwise.
+- If a wallpaper cannot be played in the usual way, the program tries two other ways before it gives up. Old drivers from NVIDIA and AMD that can show a video black or in the wrong place get another kind of pictures from the start.
+- The log says which Windows, screens and graphics cards there are, how old the drivers are, and how the first 600 pictures went. If a wallpaper stutters or does not appear on your computer, please send me this file: `%LOCALAPPDATA%\Wallpaper Kanon PC\log.txt`.
+
+Nothing has to be added again, and the program needs as little memory as before.
+
 ## [1.4.1] - 2026-12-25
 
 The first version that was published. The ones below it were steps on the way.

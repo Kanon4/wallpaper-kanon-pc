@@ -103,9 +103,9 @@ impl digest::Describer for Describer {
         parameters.status_report_feedback_number = number;
         let surfaces = SURFACES_OF_A_STREAM as u32 * self.streams.len() as u32;
         let shape = Shape { coded_width: sequence.width, coded_height: sequence.height, surfaces };
-        let is_keyframe = first.is_keyframe;
+        let (is_keyframe, qp) = (first.is_keyframe, first.qp);
         self.streams[part].newest = Some(Reference { surface, order });
-        Ok(Description { shape, surface, is_keyframe, parameters: parameters.to_bytes().into() })
+        Ok(Description { shape, surface, is_keyframe, qp, parameters: parameters.to_bytes().into() })
     }
 }
 
@@ -155,13 +155,14 @@ pub mod tests {
         let mut describer = Describer::new(Cut::Whole);
         let first = describer.describe(&[SEQUENCE, PICTURE, KEYFRAME], 0, 1).unwrap();
         assert!(first.is_keyframe);
+        assert_eq!(first.qp, Some(22), "that is what the encoder was told");
         assert_eq!((first.shape.coded_width, first.shape.coded_height, first.shape.surfaces), (2560, 1440, 2));
         assert_eq!((parameters(&first).ref_pic_list, parameters(&first).current_order), ([NOTHING; 15], 0));
 
         for (number, unit) in [(1, SECOND), (2, THIRD)] {
             let frame = describer.describe(&[unit], 0, number + 1).unwrap();
             let surface = (number % 2) as u8;
-            assert_eq!((frame.surface, frame.is_keyframe), (surface, false));
+            assert_eq!((frame.surface, frame.is_keyframe, frame.qp), (surface, false, Some(22)));
             let parameters = parameters(&frame);
             assert_eq!((parameters.current_picture, parameters.current_order), (surface, number as i32));
             assert_eq!((parameters.ref_pic_list[0], parameters.order_list[0]), (1 - surface, number as i32 - 1));

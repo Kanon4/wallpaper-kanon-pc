@@ -22,13 +22,14 @@ use crate::platform::icon;
 use crate::platform::process;
 use crate::platform::screens;
 use crate::platform::window::{self, Handler, Look};
+use crate::player::Trouble;
 use layout::Item;
 use settings::Settings;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 use tooltips::Tooltips;
-use view::View;
+use view::{Message, View};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -158,12 +159,14 @@ impl Handler for Panel {
             }
             CONVERT_FAILED => {
                 let failure = Failure::from_exit_code(lparam.0 as u32).unwrap_or(Failure::Damaged);
-                let text = self.view.borrow().words().failure(failure);
-                self.show_message(window, Some(text));
+                self.show_message(window, Some(Message::Video(failure)));
             }
-            PLAYER_FAILED => {
-                let text = self.view.borrow().words().cannot_play;
-                self.show_message(window, Some(text));
+            PLAYER_HEALTH => {
+                let trouble = Trouble::from_exit_code(lparam.0 as u32).map(Message::Wallpaper);
+                // Good news only end the bad ones about the same thing.
+                if trouble.is_some() || matches!(self.view.borrow().message, Some(Message::Wallpaper(_))) {
+                    self.show_message(window, trouble);
+                }
             }
 
             // The mouse. Everything that is not an item moves the window.
@@ -295,7 +298,7 @@ impl Panel {
         }
     }
 
-    fn show_message(&self, window: HWND, message: Option<&'static str>) {
+    fn show_message(&self, window: HWND, message: Option<Message>) {
         let old = std::mem::replace(&mut self.view.borrow_mut().message, message);
         if old != message {
             self.rearrange(window);

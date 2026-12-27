@@ -13,4 +13,5 @@ pub mod process;
 pub mod rights;
 pub mod sandbox;
 pub mod screens;
+pub mod system;
 pub mod window;

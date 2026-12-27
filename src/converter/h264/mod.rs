@@ -83,7 +83,8 @@ impl digest::Describer for Describer {
             coded_height: sequence.blocks_high * 16,
             surfaces: sequence.reference_frames + 1,
         };
-        Ok(Description { shape, surface, is_keyframe: first.is_keyframe, parameters: parameters.to_bytes().into() })
+        let parameters = parameters.to_bytes().into();
+        Ok(Description { shape, surface, is_keyframe: first.is_keyframe, qp: first.qp, parameters })
     }
 }
 
@@ -191,6 +192,7 @@ mod tests {
             picture_id: 0,
             frame_num,
             order_low_bits,
+            qp: None,
         }
     }
 

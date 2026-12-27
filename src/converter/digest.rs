@@ -8,7 +8,7 @@
 //! is in [`h264`](super::h264) and [`hevc`](super::hevc).
 
 use super::bits::{self, Refusal};
-use super::transcode::Encoded;
+use super::encoder::Encoded;
 use super::{h264, hevc};
 use crate::pack::*;
 use crate::platform::geometry::Size;
@@ -60,6 +60,9 @@ pub struct Description {
     /// Where the picture goes.
     pub surface: u8,
     pub is_keyframe: bool,
+    /// How coarse the picture is, see [`precision`](super::precision). `None` if
+    /// that is hard to find out.
+    pub qp: Option<u32>,
     pub parameters: Vec<u8>,
 }
 
@@ -124,18 +127,19 @@ impl Digester {
     }
 
     /// Takes one encoded picture with all of its parts, from top to bottom. The
-    /// time is when it appears, in 100 ns.
-    pub fn picture(&mut self, parts: &[Encoded]) -> Result<(), Trouble> {
+    /// time is when it appears, in 100 ns. Returns how coarse the parts are.
+    pub fn picture(&mut self, parts: &[Encoded]) -> Result<Vec<u32>, Trouble> {
         let time = parts.first().map_or(0, |(_, time)| *time);
         if parts.len() != self.cut.count() as usize || parts.iter().any(|(_, other)| *other != time) {
             return Err("the parts of a picture do not belong together".into());
         }
         let digested = parts.iter().enumerate().map(|(part, (encoded, _))| self.digest(part, encoded));
-        let digested = digested.collect::<Result<_, _>>()?;
+        let digested = digested.collect::<Result<Vec<Digested>, _>>()?;
+        let qps = digested.iter().filter_map(|part| part.description.qp).collect();
         if let Some((previous, start)) = self.waiting.replace((digested, time)) {
             self.write(&previous, time - start)?;
         }
-        Ok(())
+        Ok(qps)
     }
 
     /// Closes the pack. `end` is the time at which the wallpaper starts over.
@@ -179,6 +183,7 @@ impl Digester {
             surfaces: shape.surfaces,
             source_width: self.source.width,
             source_height: self.source.height,
+            recipe: RECIPE,
             ..Default::default()
         };
         if !header.has_possible_size() {
@@ -258,10 +263,11 @@ mod tests {
     #[test]
     fn a_picture_stays_until_the_next_one_comes() {
         let (mut digester, path) = digester("times", Cut::Whole);
-        digester.picture(&[frame(&[SEQUENCE, PICTURE, KEYFRAME], 0)]).unwrap();
-        digester.picture(&[frame(&[SECOND], 400_000)]).unwrap();
+        assert_eq!(digester.picture(&[frame(&[SEQUENCE, PICTURE, KEYFRAME], 0)]).unwrap(), [22]);
+        assert_eq!(digester.picture(&[frame(&[SECOND], 400_000)]).unwrap(), [22]);
         let header = digester.finish(1_000_000).unwrap();
         assert_eq!((header.frames, header.surfaces, header.coded_height), (2, 2, 1440));
+        assert_eq!(header.recipe, RECIPE);
         let mut pack = PackReader::open(&path).unwrap();
         let mut next = || {
             let (frame, mut bitstream) = pack.next_frame().unwrap();

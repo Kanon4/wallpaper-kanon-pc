@@ -222,6 +222,8 @@ pub struct SliceHead {
     /// How many bits of this header the references take, 0 if it only names a
     /// set of the sequence.
     pub reference_bits: usize,
+    /// See [`Description::qp`](crate::converter::digest::Description::qp).
+    pub qp: Option<u32>,
 }
 
 impl SliceHead {
@@ -238,13 +240,11 @@ impl SliceHead {
             bits.flag(); // whether earlier pictures are still shown
         }
         let picture_id = bits.unsigned();
-        if !pictures.iter().any(|picture| picture.id == picture_id) {
-            return Err("a slice without parameters");
-        }
+        let picture = pictures.iter().find(|picture| picture.id == picture_id).ok_or("a slice without parameters")?;
         let (mut order_low_bits, mut references, mut reference_bits) = (0, ReferenceSet::new(), 0);
         // The other slices of a picture say the same once more.
+        let kind = if starts_picture { bits.unsigned() } else { 0 };
         if starts_picture && !is_keyframe {
-            bits.unsigned(); // the type of the slice
             order_low_bits = bits.number(sequence.order_bits);
             let sets = &sequence.reference_sets;
             if bits.flag() {
@@ -259,8 +259,49 @@ impl SliceHead {
         if bits.is_overrun() {
             return Err("broken slice header");
         }
-        Ok(Self { starts_picture, is_keyframe, picture_id, order_low_bits, references, reference_bits })
+        let qp = if starts_picture { qp(&mut bits, kind, is_keyframe, &picture.parameters) } else { None };
+        Ok(Self { starts_picture, is_keyframe, picture_id, order_low_bits, references, reference_bits, qp })
     }
+}
+
+/// `slice_qp_delta` and what it is added to. `bits` stand behind the references,
+/// and `kind` is the type of the slice. `None` if there is something in between
+/// that we do not read.
+fn qp(bits: &mut Bits, kind: u32, is_keyframe: bool, picture: &PictureParameters) -> Option<u32> {
+    const BUILT_FROM_TWO: u32 = 0;
+    const BUILT_FROM_NOTHING: u32 = 2;
+    const COARSEST: u32 = 51;
+    let has = |tool| picture.coding_param_tool_flags & tool != 0;
+    let copies_motion = !is_keyframe && has(tools::TEMPORAL_MOTION) && bits.flag();
+    if has(tools::SAMPLE_ADAPTIVE_OFFSET) {
+        bits.number(2); // for brightness and for color
+    }
+    if kind != BUILT_FROM_NOTHING {
+        let from_two = kind == BUILT_FROM_TWO;
+        let mut more = [picture.num_ref_idx_l0_default_active_minus1, picture.num_ref_idx_l1_default_active_minus1];
+        if bits.flag() {
+            more.iter_mut().take(1 + from_two as usize).for_each(|count| *count = bits.unsigned().min(15) as u8);
+        }
+        if from_two {
+            bits.flag(); // no differences in the second list
+        }
+        if has(tools::CABAC_INIT) {
+            bits.flag();
+        }
+        if copies_motion {
+            let list = (from_two && !bits.flag()) as usize;
+            if more[list] > 0 {
+                bits.unsigned(); // from which picture
+            }
+        }
+        let weights = if from_two { settings::WEIGHTED_BIPRED } else { settings::WEIGHTED_PREDICTION };
+        if picture.coding_setting_picture_property_flags & weights != 0 {
+            return None;
+        }
+        bits.unsigned(); // how many places motion may come from
+    }
+    let qp = 26 + picture.init_qp_minus26 as i32 + bits.signed();
+    u32::try_from(qp).ok().filter(|qp| *qp <= COARSEST && !bits.is_overrun())
 }
 
 #[cfg(test)]

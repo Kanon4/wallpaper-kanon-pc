@@ -11,6 +11,8 @@ pub const SLICE: u8 = 1;
 pub const KEYFRAME_SLICE: u8 = 5;
 pub const SEQUENCE_PARAMETERS: u8 = 7;
 pub const PICTURE_PARAMETERS: u8 = 8;
+/// The highest QP there is.
+const COARSEST: u32 = 51;
 
 /// The kind of a unit is in the low bits of its first byte.
 pub fn unit_type(unit: &[u8]) -> u8 {
@@ -158,6 +160,8 @@ pub struct SliceHead {
     pub picture_id: u32,
     pub frame_num: u32,
     pub order_low_bits: u32,
+    /// See [`Description::qp`](crate::converter::digest::Description::qp).
+    pub qp: Option<u32>,
 }
 
 impl SliceHead {
@@ -207,7 +211,12 @@ impl SliceHead {
         if bits.is_overrun() {
             return Err("broken slice header");
         }
-        Ok(Self { starts_picture, is_keyframe, is_predicted, is_reference, picture_id, frame_num, order_low_bits })
+        if picture.cabac && is_predicted {
+            bits.unsigned(); // which numbers the packing starts with
+        }
+        let qp = 26 + picture.initial_qp + bits.signed();
+        let qp = u32::try_from(qp).ok().filter(|qp| *qp <= COARSEST && !bits.is_overrun());
+        Ok(Self { starts_picture, is_keyframe, is_predicted, is_reference, picture_id, frame_num, order_low_bits, qp })
     }
 }
 
@@ -252,6 +261,39 @@ mod tests {
         let sequence = Sequence::parse(SEQUENCE).unwrap();
         assert_eq!((sequence.blocks_wide, sequence.blocks_high), (120, 68));
         assert_eq!((sequence.reference_frames, sequence.order_type, sequence.level), (1, 2, 40));
+    }
+
+    /// The beginnings of the first two frames that the encoders of graphics cards
+    /// have made of the same video, after they were told to use 17.
+    const NVIDIA: [&[u8]; 4] = [
+        &[
+            0x67, 0x64, 0x00, 0x28, 0xAC, 0x2B, 0x40, 0x3C, 0x01, 0x13, 0xF2, 0xE0, 0x2D, 0x40, 0x40, 0x40, 0x50, 0x00,
+            0x00, 0x3E, 0x80, 0x00, 0x0E, 0xA6, 0x00, 0xF1, 0xC2, 0xAA,
+        ],
+        &[0x68, 0xEE, 0x3C, 0xB0],
+        &[0x65, 0xB8, 0x04, 0x09, 0xFF, 0xF8, 0xF2, 0x87, 0x7F, 0xF8, 0x4A, 0x75],
+        &[0x61, 0xE0, 0x22, 0x13, 0xFF, 0xFA, 0x5F, 0x13, 0xDF, 0x6F, 0x7E, 0x63],
+    ];
+    const INTEL: [&[u8]; 4] = [
+        &[
+            0x27, 0x64, 0x00, 0x28, 0xAC, 0x2B, 0x40, 0x3C, 0x01, 0x13, 0xF2, 0xE0, 0x28, 0x10, 0x00, 0x00, 0x03, 0x00,
+            0x10, 0x00, 0x00, 0x03, 0x03, 0xC8, 0xDA, 0x1C, 0x32, 0xA0,
+        ],
+        &[0x28, 0xEE, 0x3C, 0xB0],
+        &[0x25, 0x88, 0x80, 0x40, 0x9F, 0xB1, 0xC0, 0x68, 0x26, 0x1E, 0x03, 0x5A],
+        &[0x21, 0x9A, 0x02, 0x21, 0x3F, 0xFA, 0x99, 0x13, 0x50, 0x3A, 0x2E, 0xF1],
+    ];
+
+    #[test]
+    fn the_headers_say_how_exact_a_picture_is() {
+        for [sequence, picture, keyframe, second] in [NVIDIA, INTEL] {
+            let (sequence, picture) = (Sequence::parse(sequence).unwrap(), Picture::parse(picture).unwrap());
+            assert!(picture.cabac && sequence.reference_frames == 1);
+            let head = |unit| SliceHead::parse(unit, &sequence, std::slice::from_ref(&picture)).unwrap();
+            let (keyframe, second) = (head(keyframe), head(second));
+            assert_eq!((keyframe.is_keyframe, keyframe.is_predicted, keyframe.qp), (true, false, Some(17)));
+            assert_eq!((second.is_keyframe, second.is_predicted, second.qp), (false, true, Some(17)));
+        }
     }
 
     #[test]

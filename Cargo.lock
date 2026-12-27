@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-kanon-pc"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "embed-resource",
  "windows",

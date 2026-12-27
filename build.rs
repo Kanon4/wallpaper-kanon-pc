@@ -5,7 +5,7 @@
 /// guardian, for example, runs all day and must not carry the video decoder of
 /// Windows around with it. And on Windows 10, dcomp.dll lacks a function that
 /// `player/direct.rs` uses. Loaded at the start, it would keep us from starting.
-const LOADED_WHEN_NEEDED: [&str; 18] = [
+const LOADED_WHEN_NEEDED: [&str; 19] = [
     "advapi32.dll",
     "combase.dll",
     "comdlg32.dll",
@@ -23,6 +23,7 @@ const LOADED_WHEN_NEEDED: [&str; 18] = [
     "shell32.dll",
     "userenv.dll",
     "uxtheme.dll",
+    "winmm.dll",
     "wtsapi32.dll",
 ];
 

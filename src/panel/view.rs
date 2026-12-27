@@ -5,11 +5,13 @@ use super::layout::{self, Contents, Item, Layout, Scale};
 use super::settings::Settings;
 use super::theme::{self, Color, Theme};
 use crate::app;
+use crate::converter::Failure;
 use crate::library::{Library, Wallpaper};
 use crate::picture::Picture;
 use crate::platform::geometry::{Rect, Size};
 use crate::platform::paths;
 use crate::platform::screens::{self, Screen};
+use crate::player::Trouble;
 use crate::words::Words;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::*;
@@ -20,8 +22,7 @@ pub struct View {
     pub library: Library,
     pub screens: Vec<Screen>,
     pub layout: Layout,
-    /// What went wrong last.
-    pub message: Option<&'static str>,
+    pub message: Option<Message>,
     /// `None` while the settings are closed.
     pub settings: Option<Settings>,
     /// Under the mouse.
@@ -33,6 +34,15 @@ pub struct View {
     scale: Scale,
     font: Font,
     small_font: Font,
+}
+
+/// What went wrong last.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Message {
+    /// With a video that should become a wallpaper.
+    Video(Failure),
+    /// With the wallpaper that should play.
+    Wallpaper(Trouble),
 }
 
 /// What we remember about the tile of a wallpaper.
@@ -104,7 +114,7 @@ impl View {
         let ids: Vec<u32> = self.library.wallpapers.iter().map(|wallpaper| wallpaper.id).collect();
         let (screens, has_settings) = (self.screens.len(), self.settings.is_some());
         let mut contents = Contents { wallpapers: &ids, screens, has_settings, message: 0 };
-        if let Some(text) = self.message {
+        if let Some(text) = self.message_text() {
             let width = layout::message_width(&contents, room, self.scale);
             contents.message = self.font.height_of(text, width, self.message_format());
         }
@@ -186,13 +196,21 @@ impl View {
                 self.outline_around(&canvas, place, 2, self.theme.text);
             }
         }
-        if let Some(message) = self.message {
-            canvas.text(message, self.layout.message, &self.font, self.theme.danger, self.message_format());
+        if let Some(text) = self.message_text() {
+            canvas.text(text, self.layout.message, &self.font, self.theme.danger, self.message_format());
         }
         let mut footer = self.layout.footer;
         footer.right = client.right - self.scale.pixels(12);
         let format = DT_RIGHT | DT_VCENTER | DT_SINGLELINE;
         canvas.text(app::VERSION, footer, &self.small_font, self.theme.quiet_text, format);
+    }
+
+    fn message_text(&self) -> Option<&'static str> {
+        let words = self.words();
+        self.message.map(|message| match message {
+            Message::Video(failure) => words.failure(failure),
+            Message::Wallpaper(trouble) => words.trouble(trouble),
+        })
     }
 
     fn message_format(&self) -> DRAW_TEXT_FORMAT {
@@ -369,7 +387,7 @@ mod tests {
         let mut view = View::new(96);
         // The other tests do not use this number.
         let id = 9001;
-        view.library.wallpapers = vec![Wallpaper { id, source: "fades in from black.mp4".into() }];
+        view.library.wallpapers = vec![Wallpaper { id, source: "fades in from black.mp4".into(), attempts: 0 }];
         let (pack, picture) = (paths::pack_file(id), paths::thumbnail_file(id));
         let _ = std::fs::remove_file(&pack);
 

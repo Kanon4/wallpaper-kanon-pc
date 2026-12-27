@@ -4,16 +4,16 @@
 
 ## Memory
 
-Measured with version 1.4 on Windows 11 with an RTX 2080 SUPER, with the wallpaper on two screens (2560x1440 and 1920x1080). While the wallpaper plays, the number in Task Manager moves between about 1 and 4 MB, and the table shows the average. When another program starts to use the graphics card, NVIDIA's driver grows inside this one too, and for a moment the number can be 10 to 27 MB. The program gives this memory back after a second.
+Measured with version 1.5.0 on Windows 11 with an RTX 2080 SUPER, with the wallpaper on two screens (2560x1440 and 1920x1080). While the wallpaper plays, the number in Task Manager moves between about 1 and 3 MB, and the table shows the average. When another program starts to use the graphics card, NVIDIA's driver grows inside this one too, and for a moment the number can be 10 to 27 MB. The program gives this memory back after a second.
 
 | | Memory in Task Manager | Memory on the graphics card |
 |---|---|---|
 | Nobody can see the wallpaper | 0.2 MB | 0 MB |
-| Full HD video, 60 frames per second | 2.1 MB | 20 MB |
-| 2560x1440 video, 60 frames per second | 3.0 MB | 31 MB |
-| 4K video on the same screens | 3.0 MB | 31 MB |
+| Full HD video, 60 frames per second | 1.8 MB | 20 MB |
+| 2560x1440 video, 60 frames per second | 2.3 MB | 31 MB |
+| 4K video on the same screens | 2.3 MB | 31 MB |
 
-On Windows 11 the pictures go to the screens right from where the graphics card has decoded them. On Windows 10, and with a screen that shows fewer than 59 pictures per second, they have to be copied first. Then the program needs about 3.5 MB, and 26 to 42 MB on the graphics card.
+On Windows 11 the pictures go to the screens right from where the graphics card has decoded them. On Windows 10, and with a screen that shows fewer than 59 pictures per second, they have to be copied first. Then the program needs about 3 MB, and 26 to 42 MB on the graphics card.
 
 The processor has next to nothing to do while the wallpaper plays, about 2 % of a single core. Besides that, the driver of the graphics card reserves memory for every program that shows video. Windows counts it as "commit size", and it is about 80 MB with this NVIDIA card and about 40 MB with an Intel chip. It is given back together with the rest when the wallpaper is covered.
 
@@ -47,7 +47,7 @@ The numbers with a star come from other computers and other videos, so take them
 
 Windows that lie next to each other count together, and every screen is looked at separately. A maximized window on one screen does not stop the wallpaper on the other one.
 
-If the wallpaper stands still and none of this is the reason, `log.txt` in the folder `%LOCALAPPDATA%\Wallpaper Kanon PC` says what happened. Please add it when you open an [issue](../../../issues).
+If the wallpaper does not appear, stutters, or stands still and none of this is the reason, `log.txt` in the folder `%LOCALAPPDATA%\Wallpaper Kanon PC` says what happened. Please add it when you open an [issue](../../../issues).
 
 ## The window
 
@@ -62,11 +62,17 @@ A right click on the icon next to the clock opens a menu, where you can change t
 
 ## What you need
 
-Windows 10 (version 1803 or newer) or Windows 11, 64-bit, and a graphics card that can play H.264, which practically all can. The program does not need administrator rights. Keep it on your own computer, because it cannot prepare videos when it lies on a network drive.
+Windows 10 (version 1607 or newer, LTSB 2016 included) or Windows 11, 64-bit, and a graphics card that can play H.264, which practically all can. The program does not need administrator rights. Keep it on your own computer, because it cannot prepare videos when it lies on a network drive.
 
 For some videos, such as HEVC, Windows needs a codec from the Microsoft Store. The program tells you when it is missing.
 
-The light copy is usually about as big as your video or smaller. You only need the original if you want to add it again later, for example after you have bought a bigger screen.
+The light copy is often about as big as your video, and two or three times as big if everything in it moves, like in heavy rain. You can delete the original. If you keep it where it is, the program can make a better copy by itself later, for example when you connect a bigger screen.
+
+## GIF and HDR
+
+The pictures of a GIF stay as long as the file says. A small GIF is made bigger when you add it: pixel art keeps its sharp squares, and everything else becomes smooth. Transparent places are black.
+
+HDR videos are shown in normal colors. The kind that many phones record (HLG) looks a little dark, like in the programs of Windows itself.
 
 ## Videos from strangers
 

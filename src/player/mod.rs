@@ -5,18 +5,21 @@
 //! not answer freezes Explorer. The second reads, decodes and shows frames, and
 //! may wait for the disk or the graphics card as long as it has to.
 
+mod brake;
 mod clock;
 mod color;
 mod copies;
 mod decoder;
 mod desktop;
 mod direct;
+mod housekeeper;
+mod rhythm;
 mod stage;
 mod still;
 
 use crate::messages::*;
 use crate::pack::{Header, PackReader};
-use crate::platform::geometry::Rect;
+use crate::platform::geometry::{Rect, Size};
 use crate::platform::gpu::{self, Adapter, Gpu};
 use crate::platform::screens::{self, Screen};
 use crate::platform::window::{self, Handler, Look};
@@ -24,10 +27,11 @@ use crate::platform::{log, paths, process};
 use clock::Clock;
 use decoder::{Decoder, Layout};
 use desktop::Layer;
+use housekeeper::Housekeeper;
 use stage::Stage;
 use std::ffi::OsString;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
@@ -41,8 +45,7 @@ pub struct Show {
     pub wallpaper: u32,
     /// Where to continue, from an earlier `PLAYER_ASLEEP`. 0 is the beginning.
     pub position: u64,
-    /// The players before this one have fallen, so do nothing fancy.
-    pub is_careful: bool,
+    pub method: Method,
     /// The ids of the screens to cover.
     pub screens: Vec<String>,
 }
@@ -50,33 +53,109 @@ pub struct Show {
 impl Show {
     pub fn to_arguments(&self) -> Vec<OsString> {
         let guardian = (self.guardian.0 as isize).to_string();
-        let care = (self.is_careful as u8).to_string();
-        let numbers = [guardian, self.wallpaper.to_string(), self.position.to_string(), care];
+        let method = (self.method as u8).to_string();
+        let numbers = [guardian, self.wallpaper.to_string(), self.position.to_string(), method];
         numbers.iter().chain(&self.screens).map(OsString::from).collect()
     }
 
     pub fn from_arguments(arguments: &[OsString]) -> Option<Self> {
-        let [guardian, wallpaper, position, care, screens @ ..] = arguments else { return None };
+        let [guardian, wallpaper, position, method, screens @ ..] = arguments else { return None };
         let guardian: isize = guardian.to_str()?.parse().ok()?;
         Some(Self {
             guardian: HWND(guardian as *mut _),
             wallpaper: wallpaper.to_str()?.parse().ok()?,
             position: position.to_str()?.parse().ok()?,
-            is_careful: care != "0",
+            method: match method.to_str()? {
+                "0" => Method::Lightest,
+                "1" => Method::Copies,
+                _ => Method::OtherCopies,
+            },
             screens: screens.iter().map(|id| id.to_string_lossy().into_owned()).collect(),
         })
     }
 }
 
+/// How the pictures get to the screens. After a player that has fallen comes one
+/// with another method.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Method {
+    /// The one that costs the least on this computer.
+    #[default]
+    Lightest,
+    /// Every picture is copied, and the driver may work as it likes to.
+    Copies,
+    /// The same, but the copies are of the other kind, see `copies.rs`.
+    OtherCopies,
+}
+
+impl Method {
+    /// After the last one comes the first one again.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Lightest => Self::Copies,
+            Self::Copies => Self::OtherCopies,
+            Self::OtherCopies => Self::Lightest,
+        }
+    }
+}
+
+/// Why there is no wallpaper. The number is the exit code of the player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trouble {
+    /// The desktop has no place for one.
+    NoRoom = 21,
+    /// The graphics card or its driver cannot do it.
+    CannotPlay = 22,
+}
+
+impl Trouble {
+    /// `None` means that the player has left in good order.
+    pub fn from_exit_code(code: u32) -> Option<Self> {
+        match code {
+            0 => None,
+            21 => Some(Self::NoRoom),
+            // Also after a crash, because those happen inside of drivers.
+            _ => Some(Self::CannotPlay),
+        }
+    }
+}
+
 /// Returns when the wallpaper has been taken down.
-pub fn run(show: Show) -> Result<()> {
+pub fn run(show: Show) -> std::result::Result<(), Trouble> {
     process::stay_in_the_background();
     let screens = chosen_screens(&show.screens);
     let areas: Vec<Rect> = screens.iter().map(|screen| desktop::relative_to_desktop(&screen.bounds)).collect();
+    let (window, remote) = open_window(&show, &areas).map_err(|error| {
+        log::line(&format!("there is no room for a wallpaper: {error}"));
+        Trouble::NoRoom
+    })?;
+    // Before the pictures start, or the guardian could hear about them first.
+    post(show.guardian, PLAYER_OPENED, window.0 as usize, 0);
 
+    let guardian = show.guardian.0 as isize;
+    let window = window.0 as isize;
+    let ears = remote.clone();
+    std::thread::spawn(move || {
+        // Windows handles may cross threads, Rust just cannot know that.
+        let (guardian, window) = (HWND(guardian as *mut _), HWND(window as *mut _));
+        let Show { wallpaper, position, method, .. } = show;
+        let performance = Performance { guardian, window, wallpaper, position, method, areas };
+        if let Err(error) = performance.perform(&screens, &ears) {
+            log::line(&format!("the wallpaper stopped: {error}"));
+            ears.has_failed.store(true, Ordering::Release);
+        }
+        // Whatever the reason, without frames the window has no purpose.
+        post(window, WM_CLOSE, 0, 0);
+    });
+    window::run_message_loop();
+    if remote.has_failed.load(Ordering::Acquire) { Err(Trouble::CannotPlay) } else { Ok(()) }
+}
+
+/// The window behind the icons, and how it controls the render thread.
+fn open_window(show: &Show, areas: &[Rect]) -> Result<(HWND, Arc<Remote>)> {
     let layer = Layer::find()?;
     let remote = Arc::new(Remote::new()?);
-    let still = if show.position == 0 { None } else { still::show(&layer, &areas).ok() };
+    let still = if show.position == 0 { None } else { still::show(&layer, areas).ok() };
     let window = window::create(
         Look {
             class: w!("WallpaperKanonStage"),
@@ -90,26 +169,10 @@ pub fn run(show: Show) -> Result<()> {
         StageWindow { remote: remote.clone(), layer: Layer::find()?, still },
     )?;
     layer.place(window)?;
+    let Size { width, height } = layer.size();
+    log::line(&format!("there is room for {width}x{height} behind the icons"));
     unsafe { SetTimer(Some(window), CHECK_PLACE, 2000, None) };
-
-    // Before the pictures start, or the guardian could hear about them first.
-    post(show.guardian, PLAYER_OPENED, window.0 as usize, 0);
-
-    let guardian = show.guardian.0 as isize;
-    let window = window.0 as isize;
-    std::thread::spawn(move || {
-        // Windows handles may cross threads, Rust just cannot know that.
-        let (guardian, window) = (HWND(guardian as *mut _), HWND(window as *mut _));
-        let (wallpaper, position, is_careful) = (show.wallpaper, show.position, show.is_careful);
-        let show = Performance { guardian, window, wallpaper, position, is_careful, areas };
-        if let Err(error) = show.perform(&screens, &remote) {
-            log::line(&format!("the wallpaper stopped: {error}"));
-        }
-        // Whatever the reason, without frames the window has no purpose.
-        post(window, WM_CLOSE, 0, 0);
-    });
-    window::run_message_loop();
-    Ok(())
+    Ok((window, remote))
 }
 
 /// Keeps the words of the reader for the log. An ordinary `?` loses them.
@@ -136,6 +199,8 @@ struct Remote {
     order: AtomicU32,
     /// Rings when there is a new order.
     bell: HANDLE,
+    /// The answer, if the render thread could not go on.
+    has_failed: AtomicBool,
 }
 
 // SAFETY: an event handle may be used from any thread.
@@ -145,7 +210,7 @@ unsafe impl Sync for Remote {}
 impl Remote {
     fn new() -> Result<Self> {
         let bell = unsafe { CreateEventW(None, false, false, None)? };
-        Ok(Self { order: AtomicU32::new(Order::Play as u32), bell })
+        Ok(Self { order: AtomicU32::new(Order::Play as u32), bell, has_failed: AtomicBool::new(false) })
     }
 
     fn send(&self, order: Order) {
@@ -194,10 +259,12 @@ impl Handler for StageWindow {
                     let _ = self.layer.place(window);
                 }
             }
-            // Also arrives when Explorer ends and takes the desktop with it.
-            WM_DESTROY => {
+            // The last message of every window. If Explorer crashes and takes the
+            // desktop with it, `WM_DESTROY` does not come before it.
+            WM_NCDESTROY => {
                 self.remote.send(Order::Stop);
                 unsafe { PostQuitMessage(0) };
+                return None;
             }
             _ => return None,
         }
@@ -211,32 +278,34 @@ struct Performance {
     window: HWND,
     wallpaper: u32,
     position: u64,
-    is_careful: bool,
+    method: Method,
     areas: Vec<Rect>,
 }
 
 impl Performance {
     fn perform(&self, screens: &[Screen], remote: &Remote) -> Result<()> {
-        /// The driver touches a little more of its memory all the time, and gives
-        /// nothing back by itself. Tidying up takes less than a millisecond. Twice
-        /// as often would save a little more, but the processor would feel it.
-        const TIDY_EVERY: Duration = Duration::from_secs(1);
+        const CHECK_CLOCK_EVERY: Duration = Duration::from_secs(1);
 
         let mut pack = PackReader::open(&paths::pack_file(self.wallpaper)).map_err(bad_pack)?;
         pack.resume_at(self.position).map_err(bad_pack)?;
         let header = *pack.header();
-        let (gpu, mut decoder) = open_gpu(screens, &header, self.is_careful)?;
-        let stage = Stage::new(&gpu, self.window, &header, &self.areas, &decoder)?;
-        let mut clock = Clock::new()?;
+        let (gpu, mut decoder) = open_gpu(screens, &header, self.method)?;
+        if header.cut.count() > 1 {
+            leave_a_buffer_behind(&mut pack, &gpu, &mut decoder)?;
+            pack.resume_at(self.position).map_err(bad_pack)?;
+        }
+        let stage = Stage::new(&gpu, self.window, &header, &self.areas, &decoder, self.method)?;
+        let mut clock = Clock::new(screens.iter().map(|screen| screen.frequency).max().unwrap_or(0))?;
         let mut is_lit = false;
-        let mut next_tidy = Instant::now() + TIDY_EVERY;
+        let mut housekeeper = Housekeeper::new();
+        let mut next_check = Instant::now() + CHECK_CLOCK_EVERY;
         loop {
             match remote.order() {
                 Order::Play => {}
                 Order::Pause => {
                     process::release_unused_memory();
                     remote.wait_for_order();
-                    clock.restart();
+                    clock.resume();
                     continue;
                 }
                 Order::Sleep => return self.fall_asleep(&mut pack, &gpu, &mut decoder),
@@ -245,15 +314,14 @@ impl Performance {
             if !stage.wait_for_canvas(remote.bell)? {
                 continue;
             }
+            clock.canvas_is_free();
             // Later frames are built from this one, so it is always decoded, but
             // not always shown.
             let duration = paint_next(&mut pack, &mut decoder)?;
-            if !clock.has_room_for_next() {
-                clock.advance(duration);
-                continue;
+            if stage.needs_every_picture() || clock.has_room_for(duration) {
+                clock.wait(remote.bell);
+                stage.show(&decoder, &mut clock)?;
             }
-            clock.wait(remote.bell);
-            stage.show(&decoder, &mut clock)?;
             clock.advance(duration);
 
             if !is_lit {
@@ -262,9 +330,12 @@ impl Performance {
                 post(self.window, STAGE_IS_LIT, 0, 0);
                 post(self.guardian, PLAYER_SHOWING, self.window.0 as usize, 0);
             }
-            if Instant::now() >= next_tidy {
-                process::release_unused_memory();
-                next_tidy = Instant::now() + TIDY_EVERY;
+            housekeeper.tidy();
+            if Instant::now() >= next_check {
+                next_check = Instant::now() + CHECK_CLOCK_EVERY;
+                if stage.needs_every_picture() && clock.stumbles() {
+                    post(self.guardian, PLAYER_STUMBLES, self.window.0 as usize, 0);
+                }
             }
         }
     }
@@ -294,26 +365,52 @@ fn paint_next(pack: &mut PackReader, decoder: &mut Decoder) -> Result<u32> {
     Ok(duration)
 }
 
+/// Saves 0.2 MB for wallpapers in halves, and costs a few milliseconds at the
+/// start.
+///
+/// The second half comes before the card has got the first one, so the driver
+/// needs two buffers. NVIDIA's driver seems to look for a free one in a list of
+/// everything it has, from the beginning. The second buffer used to lie at the
+/// end, behind all that comes with the first frame, and so the whole list was
+/// read again and again. When a decoder goes, its buffer stays in its place and
+/// is used again. So the first decoder gets a single frame, and then another
+/// one takes over.
+fn leave_a_buffer_behind(pack: &mut PackReader, gpu: &Gpu, decoder: &mut Decoder) -> Result<()> {
+    let (frame, bitstream) = pack.next_frame().map_err(bad_pack)?;
+    decoder.decode(&frame, bitstream)?;
+    // Without a new one, the old one does the same work.
+    let _ = decoder.renew(gpu);
+    Ok(())
+}
+
 /// Opens a graphics card that can decode this wallpaper.
 ///
 /// First choice is the card a chosen screen is plugged into, because then the
 /// pictures never have to travel to another card. If several qualify, the one
 /// that needs the least power wins (`adapters` returns them in that order).
-fn open_gpu(screens: &[Screen], header: &Header, is_careful: bool) -> Result<(Gpu, Decoder)> {
+fn open_gpu(screens: &[Screen], header: &Header, method: Method) -> Result<(Gpu, Decoder)> {
+    let adapters = gpu::adapters()?;
+    for Screen { bounds, frequency, .. } in screens {
+        let owner = adapters.iter().find(|adapter| adapter.screens.contains(bounds));
+        let name = owner.map_or("no card that we know", |adapter| &adapter.name);
+        log::line(&format!("a screen with {}x{} and {frequency} Hz on {name}", bounds.width(), bounds.height()));
+    }
     let drives_a_screen = |adapter: &Adapter| screens.iter().any(|screen| adapter.screens.contains(&screen.bounds));
-    let (first, others): (Vec<_>, Vec<_>) = gpu::adapters()?.into_iter().partition(drives_a_screen);
+    let (first, others): (Vec<_>, Vec<_>) = adapters.into_iter().partition(drives_a_screen);
 
     let mut last_error = Error::empty();
     for adapter in first.into_iter().chain(others) {
-        let decoder = if is_careful { open_carefully(&adapter, header) } else { open(&adapter, screens, header) };
-        match decoder {
-            Ok((gpu, decoder)) => {
-                let way = if decoder.layout() == Layout::Separate { "" } else { ", every picture is copied" };
-                log::line(&format!("playing wallpaper on {}{way}", adapter.name));
-                return Ok((gpu, decoder));
+        let result = match method {
+            Method::Lightest => open(&adapter, screens, header),
+            Method::Copies | Method::OtherCopies => open_carefully(&adapter, header),
+        };
+        match result {
+            Ok(result) => {
+                log::line(&format!("playing {}x{} on {adapter}", header.width, header.height));
+                return Ok(result);
             }
             Err(error) => {
-                log::line(&format!("{} cannot play this: {error}", adapter.name));
+                log::line(&format!("{adapter} cannot play this: {error}"));
                 last_error = error;
             }
         }
@@ -354,7 +451,7 @@ mod tests {
             guardian: HWND(0x77 as *mut _),
             wallpaper: 3,
             position: 123_456_789_012,
-            is_careful: true,
+            method: Method::OtherCopies,
             screens: vec![r"\\?\DISPLAY#ABC1234#5&12345678&0&UID1234#{e6f07b5f}".into()],
         };
         assert_eq!(Show::from_arguments(&show.to_arguments()), Some(show));

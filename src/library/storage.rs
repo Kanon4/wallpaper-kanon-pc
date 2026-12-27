@@ -68,8 +68,11 @@ fn to_text(library: &Library) -> String {
         line("knows tray icon", "yes");
     }
     library.screens.iter().for_each(|screen| line("screen", screen));
-    for wallpaper in &library.wallpapers {
-        line("wallpaper", &format!("{} {}", wallpaper.id, wallpaper.source.display()));
+    for Wallpaper { id, source, attempts } in &library.wallpapers {
+        line("wallpaper", &format!("{id} {}", source.display()));
+        if *attempts > 0 {
+            line("attempts", &format!("{id} {attempts}"));
+        }
     }
     text
 }
@@ -100,7 +103,14 @@ fn from_text(text: &str) -> Library {
                 if let Some((id, source)) = value.split_once(' ')
                     && let Some(id) = id_from(id)
                 {
-                    library.wallpapers.push(Wallpaper { id, source: source.into() });
+                    library.wallpapers.push(Wallpaper { id, source: source.into(), attempts: 0 });
+                }
+            }
+            "attempts" => {
+                if let Some((id, attempts)) = value.split_once(' ')
+                    && let Some(wallpaper) = library.wallpapers.iter_mut().find(|known| id_from(id) == Some(known.id))
+                {
+                    wallpaper.attempts = attempts.parse().unwrap_or(0);
                 }
             }
             _ => {}
@@ -120,7 +130,8 @@ mod tests {
     fn what_is_saved_is_what_is_loaded() {
         let mut library = Library::default();
         library.add(Path::new(r"D:\فيديوهات\بحر = هادي #1.mp4"));
-        library.add(Path::new(r"C:\Users\someone\Videos\two  spaces.webm"));
+        let id = library.add(Path::new(r"C:\Users\someone\Videos\two  spaces.webm"));
+        library.begin_better_copy(id).unwrap();
         library.screens = vec![r"\\?\DISPLAY#ABC1234#5&12345678&0&UID1234#{e6f07b5f}".into()];
         library.starts_with_windows = Some(false);
         library.language = LanguageChoice::Arabic;

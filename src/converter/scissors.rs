@@ -3,7 +3,7 @@
 //! The graphics card copies the lines from one texture to another. They never
 //! travel through the memory of the computer.
 
-use super::transcode::{attributes, bytes_of};
+use super::media::{attributes, bytes_of};
 use crate::pack::Part;
 use crate::platform::geometry::Size;
 use std::time::Duration;
